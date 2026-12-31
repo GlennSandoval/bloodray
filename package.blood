@@ -1,0 +1,11 @@
+Package {
+    name: "bloodray"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "bloodray.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
+}

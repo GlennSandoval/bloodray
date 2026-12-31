@@ -1,0 +1,115 @@
+namespace bloodray
+
+priv fn handle(mut state: View, event: terminal.Event) -> bool {
+    if event is .Key { code, kind, mods, .. } {
+        if kind == terminal.KEY_RELEASE { return true }
+        if code == 'c' && (mods & terminal.MOD_CTRL) != 0 { return false }
+        match code {
+            'q' | 'Q' => return false,
+            'w' | 'W' => state.distance = (state.distance - 0.3).max(3.5),
+            's' | 'S' => state.distance = (state.distance + 0.3).min(14.0),
+            'a' | 'A' => state.angle -= 0.10,
+            'd' | 'D' => state.angle += 0.10,
+            ' ' => state.paused = !state.paused,
+            'm' | 'M' => state.mode = match state.mode {
+                .Color => .Ascii,
+                .Ascii => .Normals,
+                .Normals => .Color,
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+priv fn bar(mut out: std.bytes.Bytes, text: str, width: u64) {
+    out.push_str("\x1b[1;38;2;236;237;250;48;2;28;22;48m\x1b[2K")
+    out.push_str(text[0..std.num.min(width, text.len())])
+    out.push_str("\x1b[0m")
+}
+
+priv fn display(mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+    let state = View {}
+    let rows: Vec<Row> = []
+    let out = std.bytes.Bytes.with_capacity(8192)
+    let input = std.bytes.Bytes.with_capacity(256)
+    let stream = terminal.input_stream()
+    let buf: [u8; 256] = [0; 256]
+    let last: u64 = 0
+    let angle: f64 = 0.0
+    let fps: u64 = 0
+    let frames: u64 = 0
+    let sample = host.now()
+    loop {
+        let start = host.now()
+        let elapsed = if last == 0 { 0.0 } else { (start - last).to_f64() / 1000000000.0 }
+        last = start
+        if !state.paused { angle += elapsed * 0.39 }
+        if start - sample >= 500000000 {
+            fps = (frames * 1000000000 + (start - sample) / 2) / (start - sample)
+            frames = 0
+            sample = start
+        }
+        let size = host.size()
+        let width = size.ws_col.to_u64()
+        let height = size.ws_row.to_u64()
+        out.clear()
+        out.push_str("\x1b[H")
+        if width < 24 || height < 6 {
+            out.push_str("\x1b[2J")
+            bar(mut out, " Resize to 24x6 | Q quit", width)
+        } else {
+            let begin = host.now()
+            let rays = render(mut rows, scene(angle), state, width, height - 2)
+            let tenths = (host.now() - begin) / 100000
+            let mode = match state.mode { .Color => "RGB", .Ascii => "ASCII", .Normals => "NORMALS" }
+            let rate = if state.paused { "PAUSED" } else if fps == 0 { "-- fps" } else { "$fps fps" }
+            bar(mut out, " BLOODRAY  /  $mode    $rate    $rays rays    ${tenths / 10}.${tenths % 10} ms", width)
+            for y in 0..height - 2 {
+                out.push_str("\r\n")
+                out.push_bytes(rows[y].bytes.view_of())
+            }
+            out.push_str("\x1b[0m\r\n")
+            let help = if width >= 53 { " W/S zoom   A/D orbit   M mode   SPACE pause   Q quit" } else { " WASD move M mode Q quit" }
+            bar(mut out, help, width)
+        }
+        if !host.write(out.view_of()) { return }
+        frames += 1
+        let idle = state.paused || width < 24 || height < 6
+        let deadline = if idle { 0 } else { std.num.max(start + 33333333, host.now() + 100000) }
+        let n = host.read(stream.wait_deadline(deadline), mut buf)
+        if n < 0 { return }
+        if idle {
+            last = 0
+            sample = host.now()
+            frames = 0
+            fps = 0
+        }
+        if host.last_read_was_report() { continue }
+        input.push_bytes(buf[0..n.to_u64()])
+        loop {
+            let event = terminal.decode(mut stream, input.view_of(), host.now())
+            if event is .None { break }
+            if !handle(mut state, event) { return }
+        }
+        terminal.compact_input(mut stream, mut input)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
+        let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+        let active = host.is_tty()
+        if active { display(mut host) }
+        let status = terminal.Host.close(move host)
+        if !active {
+            std.sys.Stdio.eprintln("bloodray: run in an interactive terminal")
+            return 1
+        }
+        if status != 0 {
+            std.sys.Stdio.eprintln("bloodray: terminal error $status")
+            return 1
+        }
+        0
+    }
+}

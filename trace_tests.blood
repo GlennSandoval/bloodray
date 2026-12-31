@@ -1,0 +1,27 @@
+namespace bloodray
+
+test "reflection reverses only the normal component" (seed: u64, mut random: std.Tape) {
+    let dir = math.DVec3.new(random.pick(201).to_f64() - 100.0, -1.0, random.pick(201).to_f64() - 100.0).normalize_or_zero()
+    let normal = math.DVec3.new(1.0, random.pick(101).to_f64(), -7.0).normalize_or_zero()
+    let reflected = reflect(dir, normal)
+    assert (reflected.length() - 1.0).abs() < 0.000001
+    assert (reflected.dot(normal) + dir.dot(normal)).abs() < 0.000001
+    assert reflected.cross(normal).distance(dir.cross(normal)) < 0.000001
+}
+
+test "rays through a sphere find its near surface" (seed: u64, mut random: std.Tape) {
+    let ball = scene(random.pick(628).to_f64() / 100.0).balls[random.pick(3)]
+    let eye = math.DVec3.new(random.pick(21).to_f64() - 10.0, 3.0, 5.0)
+    let dir = ball.center.sub(eye).normalize_or_zero()
+    let distance = intersect(eye, dir, ball) ?? 0.0
+    assert (distance + ball.radius - ball.center.distance(eye)).abs() < 0.000001
+    assert intersect(eye, dir.neg(), ball) is .None
+}
+
+test "inside tangent and missed rays" {
+    let ball = Sphere { center: math.DVec3.ZERO, radius: 1.0, pigment: math.DVec3.ONE, mirror: 0.0 }
+    assert (intersect(math.DVec3.ZERO, math.DVec3.X, ball) ?? 0.0) == 1.0
+    assert (intersect(math.DVec3.new(-2.0, 1.0, 0.0), math.DVec3.X, ball) ?? 0.0) == 2.0
+    assert intersect(math.DVec3.new(-2.0, 1.01, 0.0), math.DVec3.X, ball) is .None
+    assert intersect(math.DVec3.X, math.DVec3.X, ball) is .None
+}

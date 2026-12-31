@@ -1,0 +1,87 @@
+namespace bloodray
+
+@derive(Copy, Eq)
+priv enum Mode { Color, Ascii, Normals }
+
+@derive(Copy)
+priv struct View {
+    angle: f64 = 0.0
+    distance: f64 = 6.7
+    mode: Mode = .Color
+    paused: bool = false
+}
+
+priv struct Camera {
+    eye: math.DVec3
+    corner: math.DVec3
+    right: math.DVec3
+    up: math.DVec3
+}
+
+priv fn camera(viewpoint: View, width: u64, height: u64) -> Camera {
+    let radial = math.DVec3.new(viewpoint.angle.sin(), 0.0, viewpoint.angle.cos())
+    let eye = radial.scale(viewpoint.distance).add(math.DVec3.new(0.0, 2.25, 0.0))
+    let forward = math.DVec3.new(0.0, 0.95, 0.0).sub(eye).normalize_or_zero()
+    let right = forward.cross(math.DVec3.Y).normalize_or_zero()
+    let up = right.cross(forward)
+    let focal = (width.to_f64() * 0.84).min(height.to_f64() * 1.42)
+    let corner = forward.scale(focal).sub(right.scale((width.to_f64() - 1.0) * 0.5)).add(up.scale((height.to_f64() - 1.0) * 0.5))
+    Camera { eye, corner, right, up }
+}
+
+priv struct Row {
+    bytes: std.bytes.Bytes
+    rays: u64 = 0
+}
+
+priv fn channel(x: f64, mode: Mode) -> u64 {
+    let value = x.clamp(0.0, 1.0)
+    let encoded = if mode == .Normals { value } else { value.sqrt() }
+    (encoded * 255.0 + 0.5).to_u64()
+}
+
+priv fn rgb(mut out: std.bytes.Bytes, c: math.DVec3, mode: Mode) {
+    out.push_u64(channel(c.x, mode))
+    out.push_byte(';')
+    out.push_u64(channel(c.y, mode))
+    out.push_byte(';')
+    out.push_u64(channel(c.z, mode))
+}
+
+priv fn scanline(mut row: Row, world: Scene, cam: Camera, width: u64, y: u64, mode: Mode) {
+    row.rays = 0
+    row.bytes.clear()
+    let start = cam.corner.sub(cam.up.scale((y * 2).to_f64()))
+    for x in 0..width {
+        let ray = start.add(cam.right.scale(x.to_f64()))
+        if mode == .Ascii {
+            let middle = ray.sub(cam.up.scale(0.5)).normalize_or_zero()
+            let c = trace(world, cam.eye, middle, false, mut row.rays)
+            let luma = c.dot(math.DVec3.new(0.2126, 0.7152, 0.0722))
+            let ramp = " .:-=+*#%@"
+            row.bytes.push_byte(ramp.byte((luma.clamp(0.0, 1.0).sqrt() * 9.0).to_u64()))
+        } else {
+            let top = trace(world, cam.eye, ray.normalize_or_zero(), mode == .Normals, mut row.rays)
+            let bottom = trace(world, cam.eye, ray.sub(cam.up).normalize_or_zero(), mode == .Normals, mut row.rays)
+            row.bytes.push_str("\x1b[38;2;")
+            rgb(mut row.bytes, top, mode)
+            row.bytes.push_str(";48;2;")
+            rgb(mut row.bytes, bottom, mode)
+            row.bytes.push_str("m▀")
+        }
+    }
+}
+
+priv fn render(mut rows: Vec<Row>, world: Scene, viewpoint: View, width: u64, height: u64) -> u64 needs { std.tasks.Tasks } {
+    while rows.len() < height {
+        rows.push(Row { bytes: std.bytes.Bytes.with_capacity(width * 40) })
+    }
+    let cam = camera(viewpoint, width, height * 2)
+    let mode = viewpoint.mode
+    std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, height), 1) { y, mut chunk =>
+        scanline(mut chunk[0], world, cam, width, y, mode)
+    }
+    let rays: u64 = 0
+    for y in 0..height { rays += rows[y].rays }
+    rays
+}

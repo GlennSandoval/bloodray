@@ -1,0 +1,144 @@
+namespace bloodray
+
+priv const BIAS: f64 = 0.0001
+
+@derive(Copy)
+priv struct Sphere {
+    center: math.DVec3
+    radius: f64
+    pigment: math.DVec3
+    mirror: f64
+}
+
+priv struct Scene {
+    balls: [Sphere; 3]
+    lights: [math.DVec3; 4]
+}
+
+priv fn scene(angle: f64) -> Scene {
+    let turn = math.DMat3.from_rotation_y(angle)
+    Scene {
+        balls: [
+            Sphere {
+                center: turn.mul_vec3(math.DVec3.new(-1.57, 0.82, 0.48))
+                radius: 0.82, pigment: math.DVec3.new(0.015, 0.59, 0.70), mirror: 0.32
+            },
+            Sphere {
+                center: turn.mul_vec3(math.DVec3.new(0.1, 1.16, -0.76))
+                radius: 1.16, pigment: math.DVec3.new(0.95, 0.022, 0.074), mirror: 0.34
+            },
+            Sphere {
+                center: turn.mul_vec3(math.DVec3.new(1.59, 0.69, 0.69))
+                radius: 0.69, pigment: math.DVec3.new(1.0, 0.46, 0.034), mirror: 0.48
+            },
+        ]
+        lights: [
+            math.DVec3.new(-3.5, 5.5, 2.5), math.DVec3.new(-2.5, 5.5, 2.5),
+            math.DVec3.new(-3.5, 5.5, 3.5), math.DVec3.new(-2.5, 5.5, 3.5),
+        ]
+    }
+}
+
+priv fn intersect(origin: math.DVec3, dir: math.DVec3, ball: Sphere) -> Option<f64> {
+    let offset = ball.center.sub(origin)
+    let along = offset.dot(dir)
+    let disc = along * along - offset.length_sq() + ball.radius * ball.radius
+    if disc < 0.0 { return .None }
+    let half = disc.sqrt()
+    if along - half > BIAS { return .Some(along - half) }
+    if along + half > BIAS { return .Some(along + half) }
+    .None
+}
+
+priv fn reflect(dir: math.DVec3, normal: math.DVec3) -> math.DVec3 {
+    dir.sub(normal.scale(2.0 * dir.dot(normal)))
+}
+
+priv fn horizon() -> math.DVec3 { math.DVec3.new(0.96, 0.26, 0.22) }
+
+priv fn sky(dir: math.DVec3) -> math.DVec3 {
+    let fade = (dir.y * 7.0).clamp(0.0, 1.0)
+    let dusk = horizon().lerp(math.DVec3.new(0.055, 0.032, 0.18), fade)
+    let sun = dir.distance_sq(math.DVec3.new(0.36, 0.071, -0.93))
+    if sun < 0.003 && (dir.y > 0.064 || (dir.y * 240.0).to_i64() % 5 != 0) {
+        return math.DVec3.new(1.0, 0.86, 0.44)
+    }
+    dusk.add(math.DVec3.new(0.6, 0.22, 0.04).scale(1.0 / (1.0 + sun * 180.0)))
+}
+
+priv fn blocked(world: Scene, point: math.DVec3, dir: math.DVec3, limit: f64) -> bool {
+    for ball in world.balls {
+        if intersect(point, dir, ball) is .Some(t) {
+            if t < limit { return true }
+        }
+    }
+    false
+}
+
+priv fn light(world: Scene, point: math.DVec3, normal: math.DVec3, bounce: math.DVec3,
+              pigment: math.DVec3, mut rays: u64) -> math.DVec3 {
+    let diffuse = 0.13 + 0.07 * normal.y
+    let shine: f64 = 0.0
+    for lamp in world.lights {
+        let delta = lamp.sub(point)
+        let distance = delta.length()
+        let dir = delta.scale(1.0 / distance)
+        let cosine = normal.dot(dir)
+        if cosine <= 0.0 { continue }
+        rays += 1
+        if blocked(world, point, dir, distance) { continue }
+        diffuse += 0.25 * cosine
+        let glint = bounce.dot(dir).max(0.0)
+        let fourth = glint * glint * glint * glint
+        let power = fourth * fourth * fourth * fourth
+        shine += 0.36 * power * power * power * power
+    }
+    pigment.scale(diffuse).add(math.DVec3.splat(shine))
+}
+
+priv fn trace(world: Scene, eye: math.DVec3, primary: math.DVec3, normals: bool, mut rays: u64) -> math.DVec3 {
+    let origin = eye
+    let dir = primary
+    let color = math.DVec3.ZERO
+    let weight: f64 = 1.0
+    for depth in 0..3 {
+        rays += 1
+        let distance = if dir.y < 0.0 { -origin.y / dir.y } else { std.f64.MAX }
+        let hit: Option<Sphere> = .None
+        for ball in world.balls {
+            if intersect(origin, dir, ball) is .Some(t) {
+                if t < distance {
+                    distance = t
+                    hit = .Some(ball)
+                }
+            }
+        }
+        if distance == std.f64.MAX {
+            return if normals { math.DVec3.ZERO } else { color.add(sky(dir).scale(weight)) }
+        }
+        let point = origin.add(dir.scale(distance))
+        let normal = math.DVec3.Y
+        let pigment = math.DVec3.ZERO
+        let mirror: f64 = 0.16
+        if hit is .Some(ball) {
+            normal = point.sub(ball.center).scale(1.0 / ball.radius)
+            pigment = ball.pigment
+            mirror = ball.mirror
+        } else if !normals {
+            let mist = ((distance - 8.0) / 22.0).clamp(0.0, 1.0)
+            color = color.add(horizon().scale(mist * weight))
+            if mist == 1.0 { return color }
+            weight *= 1.0 - mist
+            let tile = point.x.floor().to_i64() + point.z.floor().to_i64()
+            pigment = if tile % 2 == 0 { math.DVec3.new(0.45, 0.42, 0.58) } else { math.DVec3.new(0.019, 0.021, 0.056) }
+        }
+        if normals { return normal.add(math.DVec3.ONE).scale(0.5) }
+        origin = point.add(normal.scale(BIAS))
+        dir = reflect(dir, normal)
+        let local = light(world, origin, normal, dir, pigment, mut rays)
+        if depth == 2 { return color.add(local.scale(weight)) }
+        color = color.add(local.scale(weight * (1.0 - mirror)))
+        weight *= mirror
+    }
+    color
+}
